@@ -8,13 +8,14 @@ import (
 )
 
 var (
-	flagAll      bool
-	flagDepth    int
-	flagNoColor  bool
-	flagFetch    bool
-	flagURL      bool
-	flagGroup    bool
-	flagHidden   bool
+	flagAll     bool
+	flagDepth   int
+	flagNoColor bool
+	flagFetch   bool
+	flagURL     bool
+	flagGroup   bool
+	flagHidden  bool
+	flagPR      bool
 )
 
 var rootCmd = &cobra.Command{

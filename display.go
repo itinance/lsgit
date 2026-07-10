@@ -2,18 +2,20 @@ package main
 
 import (
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"github.com/fatih/color"
 )
 
 var (
-	bold   = color.New(color.Bold)
-	dim    = color.New(color.Faint)
-	cyan   = color.New(color.FgCyan)
-	green  = color.New(color.FgGreen, color.Bold)
-	yellow = color.New(color.FgYellow)
-	red    = color.New(color.FgRed)
+	bold    = color.New(color.Bold)
+	dim     = color.New(color.Faint)
+	cyan    = color.New(color.FgCyan)
+	green   = color.New(color.FgGreen, color.Bold)
+	yellow  = color.New(color.FgYellow)
+	red     = color.New(color.FgRed)
+	magenta = color.New(color.FgMagenta)
 )
 
 func display(root string, repos []RepoInfo) {
@@ -31,7 +33,9 @@ func display(root string, repos []RepoInfo) {
 		return
 	}
 
-	if flagGroup {
+	if flagPR {
+		displayPR(repos)
+	} else if flagGroup {
 		displayGrouped(repos)
 	} else {
 		displayFlat(repos)
@@ -205,4 +209,129 @@ func printSummary(cleanCount, dirtyCount, nonRepoCount int) {
 		summary += "  " + strings.Join(parts, "  ")
 	}
 	fmt.Printf("  %s\n\n", summary)
+}
+
+type repoGroup struct {
+	key   string // git common-dir
+	label string // remote URL if present, else common-dir
+	repos []RepoInfo
+}
+
+// groupByCommonDir groups repos sharing a git common-dir (a main worktree and
+// its linked worktrees), preserving first-seen order. Non-repo entries are dropped.
+func groupByCommonDir(repos []RepoInfo) []repoGroup {
+	var order []string
+	m := map[string]*repoGroup{}
+	for _, r := range repos {
+		if !r.IsRepo {
+			continue
+		}
+		key := r.CommonDir
+		if key == "" {
+			key = r.Path // ungroupable repos stand alone
+		}
+		g, ok := m[key]
+		if !ok {
+			g = &repoGroup{key: key}
+			m[key] = g
+			order = append(order, key)
+		}
+		if g.label == "" && r.RemoteURL != "" {
+			g.label = r.RemoteURL
+		}
+		g.repos = append(g.repos, r)
+	}
+	out := make([]repoGroup, 0, len(order))
+	for _, k := range order {
+		g := m[k]
+		if g.label == "" {
+			g.label = g.key
+		}
+		out = append(out, *g)
+	}
+	return out
+}
+
+// prCell renders the PR column for one branch.
+func prCell(pr *PRInfo) string {
+	if pr == nil {
+		return dim.Sprint("#—")
+	}
+	state := pr.State
+	if pr.IsDraft {
+		state = "DRAFT"
+	}
+	label := fmt.Sprintf("#%d %s", pr.Number, state)
+	switch state {
+	case "OPEN":
+		return green.Sprint(label)
+	case "MERGED":
+		return magenta.Sprint(label)
+	case "CLOSED":
+		return red.Sprint(label)
+	default:
+		return dim.Sprint(label)
+	}
+}
+
+// displayPR renders repos grouped by repository, with a PR column. It fetches
+// PRs once per group via gh; failures degrade to a blank PR column.
+func displayPR(repos []RepoInfo) {
+	groups := groupByCommonDir(repos)
+
+	if _, err := exec.LookPath("gh"); err != nil {
+		dim.Println("  gh CLI not found — PR state unavailable (install: https://cli.github.com)")
+		fmt.Println()
+	}
+
+	cleanCount, dirtyCount := 0, 0
+	for gi, g := range groups {
+		// One gh call per group; attach PRs by branch. Failure → no PRs.
+		if prs, err := ghListPRs(g.repos[0].Path); err == nil {
+			prMap := buildPRMap(prs)
+			for i := range g.repos {
+				if pr, ok := prMap[g.repos[i].Branch]; ok {
+					p := pr
+					g.repos[i].PR = &p
+				}
+			}
+		}
+
+		bold.Printf("  %s\n", g.label)
+		maxName, maxBranch := columnWidths(g.repos)
+		for _, r := range g.repos {
+			name := bold.Sprintf("    %-*s", maxName, r.Name)
+			branch := cyan.Sprintf("%-*s", maxBranch, r.Branch)
+
+			var statusStr string
+			if r.Error != "" {
+				statusStr = red.Sprint("! error")
+			} else if r.IsClean {
+				statusStr = green.Sprint("✓ clean")
+				cleanCount++
+			} else {
+				word := "change"
+				if r.Changes != 1 {
+					word = "changes"
+				}
+				statusStr = yellow.Sprintf("● %d %s", r.Changes, word)
+				dirtyCount++
+			}
+
+			syncStr := ""
+			if r.Ahead > 0 && r.Behind > 0 {
+				syncStr = dim.Sprintf("  ↑%d ↓%d", r.Ahead, r.Behind)
+			} else if r.Ahead > 0 {
+				syncStr = dim.Sprintf("  ↑%d", r.Ahead)
+			} else if r.Behind > 0 {
+				syncStr = red.Sprintf("  ↓%d", r.Behind)
+			}
+
+			fmt.Printf("%s  %s  %s%s  %s\n", name, branch, statusStr, syncStr, prCell(r.PR))
+		}
+		if gi < len(groups)-1 {
+			fmt.Println()
+		}
+	}
+	printSummary(cleanCount, dirtyCount, 0)
 }
