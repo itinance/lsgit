@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/fatih/color"
 )
@@ -71,7 +72,11 @@ func repoRow(r RepoInfo, maxName, maxBranch int, showURL bool, cleanCount, dirty
 		syncStr = red.Sprintf("  ↓%d", r.Behind)
 	}
 
-	fmt.Printf("  %s  %s  %s%s\n", name, branch, statusStr, syncStr)
+	timeStr := ""
+	if flagTime {
+		timeStr = "  " + timeCell(r.LastCommitUnix, time.Now())
+	}
+	fmt.Printf("  %s  %s  %s%s%s\n", name, branch, statusStr, syncStr, timeStr)
 	if showURL && r.RemoteURL != "" {
 		fmt.Printf("  %s  %s\n", strings.Repeat(" ", maxName), dim.Sprint(r.RemoteURL))
 	}
@@ -164,7 +169,11 @@ func displayGrouped(repos []RepoInfo) {
 				syncStr = red.Sprintf("  ↓%d", r.Behind)
 			}
 
-			fmt.Printf("%s  %s  %s%s\n", name, branch, statusStr, syncStr)
+			timeStr := ""
+			if flagTime {
+				timeStr = "  " + timeCell(r.LastCommitUnix, time.Now())
+			}
+			fmt.Printf("%s  %s  %s%s%s\n", name, branch, statusStr, syncStr, timeStr)
 		}
 
 		if i < len(order)-1 {
@@ -274,6 +283,32 @@ func prCell(pr *PRInfo) string {
 	}
 }
 
+// humanizeAge renders the gap between then and now as a short relative string.
+func humanizeAge(then, now time.Time) string {
+	d := now.Sub(then)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	case d < 7*24*time.Hour:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	default:
+		return fmt.Sprintf("%dw ago", int(d.Hours()/(24*7)))
+	}
+}
+
+// timeCell renders the last-commit column: absolute date + relative age, dimmed.
+func timeCell(unix int64, now time.Time) string {
+	if unix == 0 {
+		return dim.Sprint("—")
+	}
+	t := time.Unix(unix, 0)
+	return dim.Sprintf("%s (%s)", t.Format("2006-01-02"), humanizeAge(t, now))
+}
+
 // displayPR renders repos grouped by repository, with a PR column. It fetches
 // PRs once per group via gh; failures degrade to a blank PR column.
 func displayPR(repos []RepoInfo) {
@@ -327,7 +362,11 @@ func displayPR(repos []RepoInfo) {
 				syncStr = red.Sprintf("  ↓%d", r.Behind)
 			}
 
-			fmt.Printf("%s  %s  %s%s  %s\n", name, branch, statusStr, syncStr, prCell(r.PR))
+			timeStr := ""
+			if flagTime {
+				timeStr = "  " + timeCell(r.LastCommitUnix, time.Now())
+			}
+			fmt.Printf("%s  %s  %s%s  %s%s\n", name, branch, statusStr, syncStr, prCell(r.PR), timeStr)
 		}
 		if gi < len(groups)-1 {
 			fmt.Println()

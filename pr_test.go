@@ -3,6 +3,7 @@ package main
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/fatih/color"
 )
@@ -71,5 +72,37 @@ func TestPRCell(t *testing.T) {
 		if got := prCell(c.pr); got != c.want {
 			t.Errorf("prCell(%+v) = %q, want %q", c.pr, got, c.want)
 		}
+	}
+}
+
+func TestHumanizeAge(t *testing.T) {
+	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		then time.Time
+		want string
+	}{
+		{now.Add(-30 * time.Second), "just now"},
+		{now.Add(-5 * time.Minute), "5m ago"},
+		{now.Add(-3 * time.Hour), "3h ago"},
+		{now.Add(-25 * time.Hour), "1d ago"},
+		{now.Add(-10 * 24 * time.Hour), "1w ago"},
+	}
+	for _, c := range cases {
+		if got := humanizeAge(c.then, now); got != c.want {
+			t.Errorf("humanizeAge(%v) = %q, want %q", c.then, got, c.want)
+		}
+	}
+}
+
+func TestTimeCell(t *testing.T) {
+	color.NoColor = true
+	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+	if got := timeCell(0, now); got != "—" {
+		t.Errorf("timeCell(0) = %q, want %q", got, "—")
+	}
+	then := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
+	want := "2026-07-09 (1d ago)"
+	if got := timeCell(then.Unix(), now); got != want {
+		t.Errorf("timeCell(then) = %q, want %q", got, want)
 	}
 }

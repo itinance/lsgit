@@ -16,6 +16,7 @@ var (
 	flagGroup   bool
 	flagHidden  bool
 	flagPR      bool
+	flagTime    bool
 )
 
 var rootCmd = &cobra.Command{
@@ -37,6 +38,7 @@ func init() {
 	rootCmd.Flags().BoolVarP(&flagGroup, "group", "g", false, "group repositories by remote origin URL (implies --url)")
 	rootCmd.Flags().BoolVarP(&flagHidden, "hidden", "H", false, "include hidden directories (e.g. .worktrees)")
 	rootCmd.Flags().BoolVarP(&flagPR, "pr", "p", false, "group worktrees by repository and show GitHub PR state (requires gh CLI)")
+	rootCmd.Flags().BoolVarP(&flagTime, "time", "t", false, "show each repository's last-commit date and relative age")
 }
 
 func run(cmd *cobra.Command, args []string) error {

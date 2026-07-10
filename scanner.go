@@ -6,24 +6,26 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 )
 
 // RepoInfo holds the git metadata for one directory.
 type RepoInfo struct {
-	Path      string
-	Name      string
-	Branch    string
-	Changes   int // number of changed/untracked/staged lines from git status --porcelain
-	IsClean   bool
-	IsRepo    bool
-	Ahead     int // commits ahead of upstream
-	Behind    int // commits behind upstream
-	RemoteURL string
-	CommonDir string // absolute git common-dir (worktree grouping key)
-	PR        *PRInfo
-	Error     string
+	Path           string
+	Name           string
+	Branch         string
+	Changes        int // number of changed/untracked/staged lines from git status --porcelain
+	IsClean        bool
+	IsRepo         bool
+	Ahead          int // commits ahead of upstream
+	Behind         int // commits behind upstream
+	RemoteURL      string
+	CommonDir      string // absolute git common-dir (worktree grouping key)
+	PR             *PRInfo
+	Error          string
+	LastCommitUnix int64 // unix seconds of last commit, 0 if unknown
 }
 
 // PRInfo holds the GitHub pull-request state for a branch.
@@ -274,6 +276,15 @@ func gitInfo(path string) RepoInfo {
 	}
 	if flagPR {
 		info.CommonDir = gitCommonDir(path)
+	}
+
+	if flagTime {
+		out, err = exec.Command("git", "-C", path, "log", "-1", "--format=%ct").Output()
+		if err == nil {
+			if ts, e := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); e == nil {
+				info.LastCommitUnix = ts
+			}
+		}
 	}
 
 	return info
