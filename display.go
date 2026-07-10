@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fatih/color"
 )
@@ -43,11 +46,48 @@ func display(root string, repos []RepoInfo) {
 	}
 }
 
-// repoRow renders one repo line (and optional URL line) into the flat layout.
-func repoRow(r RepoInfo, maxName, maxBranch int, showURL bool, cleanCount, dirtyCount *int) {
-	name := bold.Sprintf("%-*s", maxName, r.Name)
-	branch := cyan.Sprintf("%-*s", maxBranch, r.Branch)
+// rowWidths carries the per-listing (or per-group) column widths used to keep
+// trailing columns aligned. status and pr are 0 when no padding is needed
+// (i.e. no column follows that segment), so no trailing whitespace is ever
+// introduced when neither --pr nor --time is active.
+type rowWidths struct {
+	name   int
+	branch int
+	status int // visible width of the status+sync segment across the listing/group
+	pr     int // visible width of the PR cell across the listing/group (only used when time follows it)
+}
 
+// statusSyncPlain returns the uncolored status+sync text for a repo, used to
+// measure visible width (rune count, not byte length — color escape codes
+// and multi-byte marker runes like ✓/● both corrupt a plain len() count).
+func statusSyncPlain(r RepoInfo) string {
+	var status string
+	if r.Error != "" {
+		status = "! error"
+	} else if r.IsClean {
+		status = "✓ clean"
+	} else {
+		word := "change"
+		if r.Changes != 1 {
+			word = "changes"
+		}
+		status = fmt.Sprintf("● %d %s", r.Changes, word)
+	}
+
+	sync := ""
+	if r.Ahead > 0 && r.Behind > 0 {
+		sync = fmt.Sprintf("  ↑%d ↓%d", r.Ahead, r.Behind)
+	} else if r.Ahead > 0 {
+		sync = fmt.Sprintf("  ↑%d", r.Ahead)
+	} else if r.Behind > 0 {
+		sync = fmt.Sprintf("  ↓%d", r.Behind)
+	}
+	return status + sync
+}
+
+// statusSyncColored renders the same status+sync segment as statusSyncPlain,
+// but with color, and bumps cleanCount/dirtyCount as a side effect.
+func statusSyncColored(r RepoInfo, cleanCount, dirtyCount *int) string {
 	var statusStr string
 	if r.Error != "" {
 		statusStr = red.Sprint("! error")
@@ -71,20 +111,87 @@ func repoRow(r RepoInfo, maxName, maxBranch int, showURL bool, cleanCount, dirty
 	} else if r.Behind > 0 {
 		syncStr = red.Sprintf("  ↓%d", r.Behind)
 	}
+	return statusStr + syncStr
+}
 
-	timeStr := ""
-	if flagTime {
-		timeStr = "  " + timeCell(r.LastCommitUnix, time.Now())
+// statusWidth returns the max visible width of the status+sync segment
+// across a listing/group, used to pad rows so a trailing PR/time column lines up.
+func statusWidth(repos []RepoInfo) int {
+	w := 0
+	for _, r := range repos {
+		if !r.IsRepo {
+			continue
+		}
+		if n := utf8.RuneCountInString(statusSyncPlain(r)); n > w {
+			w = n
+		}
 	}
-	fmt.Printf("  %s  %s  %s%s%s\n", name, branch, statusStr, syncStr, timeStr)
+	return w
+}
+
+// prColWidth returns the max visible width of the PR cell across a group,
+// used to pad rows so a trailing time column lines up.
+func prColWidth(repos []RepoInfo) int {
+	w := 0
+	for _, r := range repos {
+		if !r.IsRepo {
+			continue
+		}
+		if n := utf8.RuneCountInString(prCellPlain(r.PR)); n > w {
+			w = n
+		}
+	}
+	return w
+}
+
+// renderRow formats one repo listing row, padding the status+sync (and PR,
+// when a time column follows it) segments with plain spaces so trailing
+// columns line up. outerIndent is a literal prefix printed before any color
+// codes (used by the flat layout); innerIndent is baked inside the bold name
+// styling (used by the grouped/PR layouts) — this preserves each layout's
+// original byte-for-byte output when no trailing columns are shown.
+func renderRow(outerIndent, innerIndent string, r RepoInfo, w rowWidths, showPR, showTime bool, cleanCount, dirtyCount *int) string {
+	name := bold.Sprintf("%s%-*s", innerIndent, w.name, r.Name)
+	branch := cyan.Sprintf("%-*s", w.branch, r.Branch)
+	statusColored := statusSyncColored(r, cleanCount, dirtyCount)
+
+	line := fmt.Sprintf("%s%s  %s  %s", outerIndent, name, branch, statusColored)
+	if w.status > 0 {
+		if pad := w.status - utf8.RuneCountInString(statusSyncPlain(r)); pad > 0 {
+			line += strings.Repeat(" ", pad)
+		}
+	}
+	if showPR {
+		line += "  " + prCell(r.PR)
+		if w.pr > 0 {
+			if pad := w.pr - utf8.RuneCountInString(prCellPlain(r.PR)); pad > 0 {
+				line += strings.Repeat(" ", pad)
+			}
+		}
+	}
+	if showTime {
+		line += "  " + timeCell(r.LastCommitUnix, time.Now())
+	}
+	return line
+}
+
+// repoRow renders one repo line (and optional URL line) into the flat layout.
+func repoRow(r RepoInfo, w rowWidths, showURL bool, cleanCount, dirtyCount *int) {
+	fmt.Println(renderRow("  ", "", r, w, false, flagTime, cleanCount, dirtyCount))
 	if showURL && r.RemoteURL != "" {
-		fmt.Printf("  %s  %s\n", strings.Repeat(" ", maxName), dim.Sprint(r.RemoteURL))
+		fmt.Printf("  %s  %s\n", strings.Repeat(" ", w.name), dim.Sprint(r.RemoteURL))
 	}
 }
 
 func displayFlat(repos []RepoInfo) {
 	maxName, maxBranch := columnWidths(repos)
 	cleanCount, dirtyCount, nonRepoCount := 0, 0, 0
+
+	statusW := 0
+	if flagTime {
+		statusW = statusWidth(repos)
+	}
+	w := rowWidths{name: maxName, branch: maxBranch, status: statusW}
 
 	for _, r := range repos {
 		if !r.IsRepo {
@@ -94,7 +201,7 @@ func displayFlat(repos []RepoInfo) {
 			}
 			continue
 		}
-		repoRow(r, maxName, maxBranch, flagURL, &cleanCount, &dirtyCount)
+		repoRow(r, w, flagURL, &cleanCount, &dirtyCount)
 	}
 
 	printSummary(cleanCount, dirtyCount, nonRepoCount)
@@ -139,41 +246,13 @@ func displayGrouped(repos []RepoInfo) {
 		}
 
 		maxName, maxBranch := columnWidths(g.repos)
+		statusW := 0
+		if flagTime {
+			statusW = statusWidth(g.repos)
+		}
+		w := rowWidths{name: maxName, branch: maxBranch, status: statusW}
 		for _, r := range g.repos {
-			// Indent one extra level inside the group
-			// We reuse repoRow but wrap the output manually via indent prefix.
-			name := bold.Sprintf("    %-*s", maxName, r.Name)
-			branch := cyan.Sprintf("%-*s", maxBranch, r.Branch)
-
-			var statusStr string
-			if r.Error != "" {
-				statusStr = red.Sprint("! error")
-			} else if r.IsClean {
-				statusStr = green.Sprint("✓ clean")
-				cleanCount++
-			} else {
-				word := "change"
-				if r.Changes != 1 {
-					word = "changes"
-				}
-				statusStr = yellow.Sprintf("● %d %s", r.Changes, word)
-				dirtyCount++
-			}
-
-			syncStr := ""
-			if r.Ahead > 0 && r.Behind > 0 {
-				syncStr = dim.Sprintf("  ↑%d ↓%d", r.Ahead, r.Behind)
-			} else if r.Ahead > 0 {
-				syncStr = dim.Sprintf("  ↑%d", r.Ahead)
-			} else if r.Behind > 0 {
-				syncStr = red.Sprintf("  ↓%d", r.Behind)
-			}
-
-			timeStr := ""
-			if flagTime {
-				timeStr = "  " + timeCell(r.LastCommitUnix, time.Now())
-			}
-			fmt.Printf("%s  %s  %s%s%s\n", name, branch, statusStr, syncStr, timeStr)
+			fmt.Println(renderRow("", "    ", r, w, false, flagTime, &cleanCount, &dirtyCount))
 		}
 
 		if i < len(order)-1 {
@@ -261,16 +340,29 @@ func groupByCommonDir(repos []RepoInfo) []repoGroup {
 	return out
 }
 
-// prCell renders the PR column for one branch.
-func prCell(pr *PRInfo) string {
+// prCellPlain returns the uncolored text of the PR cell, used to measure its
+// visible width for column alignment.
+func prCellPlain(pr *PRInfo) string {
 	if pr == nil {
-		return dim.Sprint("#—")
+		return "#—"
 	}
 	state := pr.State
 	if pr.IsDraft {
 		state = "DRAFT"
 	}
-	label := fmt.Sprintf("#%d %s", pr.Number, state)
+	return fmt.Sprintf("#%d %s", pr.Number, state)
+}
+
+// prCell renders the PR column for one branch.
+func prCell(pr *PRInfo) string {
+	if pr == nil {
+		return dim.Sprint(prCellPlain(pr))
+	}
+	state := pr.State
+	if pr.IsDraft {
+		state = "DRAFT"
+	}
+	label := prCellPlain(pr)
 	switch state {
 	case "OPEN":
 		return green.Sprint(label)
@@ -309,20 +401,34 @@ func timeCell(unix int64, now time.Time) string {
 	return dim.Sprintf("%s (%s)", t.Format("2006-01-02"), humanizeAge(t, now))
 }
 
-// displayPR renders repos grouped by repository, with a PR column. It fetches
-// PRs once per group via gh; failures degrade to a blank PR column.
-func displayPR(repos []RepoInfo) {
-	groups := groupByCommonDir(repos)
+const (
+	prFetchConcurrency = 8
+	prFetchTimeout     = 10 * time.Second
+)
 
-	if _, err := exec.LookPath("gh"); err != nil {
-		dim.Println("  gh CLI not found — PR state unavailable (install: https://cli.github.com)")
-		fmt.Println()
-	}
+// fetchPRsForGroups fetches each group's PR list concurrently, mirroring the
+// bounded-worker-pool pattern in scanRel (goroutines + sync.WaitGroup, capped
+// concurrency). Each gh call is bounded by prFetchTimeout via
+// exec.CommandContext, so a stalled call cannot hang the tool. A timed-out or
+// failed fetch simply leaves that group's repos without PR data (rendered as "#—").
+func fetchPRsForGroups(groups []repoGroup) {
+	sem := make(chan struct{}, prFetchConcurrency)
+	var wg sync.WaitGroup
 
-	cleanCount, dirtyCount := 0, 0
-	for gi, g := range groups {
-		// One gh call per group; attach PRs by branch. Failure → no PRs.
-		if prs, err := ghListPRs(g.repos[0].Path); err == nil {
+	for gi := range groups {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(g *repoGroup) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			ctx, cancel := context.WithTimeout(context.Background(), prFetchTimeout)
+			defer cancel()
+
+			prs, err := ghListPRs(ctx, g.repos[0].Path)
+			if err != nil {
+				return
+			}
 			prMap := buildPRMap(prs)
 			for i := range g.repos {
 				if pr, ok := prMap[g.repos[i].Branch]; ok {
@@ -330,43 +436,36 @@ func displayPR(repos []RepoInfo) {
 					g.repos[i].PR = &p
 				}
 			}
-		}
+		}(&groups[gi])
+	}
+	wg.Wait()
+}
 
+// displayPR renders repos grouped by repository, with a PR column. All
+// groups' PRs are fetched concurrently up front (see fetchPRsForGroups);
+// rendering itself stays sequential. Failures/timeouts degrade to a blank PR column.
+func displayPR(repos []RepoInfo) {
+	groups := groupByCommonDir(repos)
+
+	if _, err := exec.LookPath("gh"); err != nil {
+		dim.Println("  gh CLI not found — PR state unavailable (install: https://cli.github.com)")
+		fmt.Println()
+	} else {
+		fetchPRsForGroups(groups)
+	}
+
+	cleanCount, dirtyCount := 0, 0
+	for gi, g := range groups {
 		bold.Printf("  %s\n", g.label)
 		maxName, maxBranch := columnWidths(g.repos)
+		statusW := statusWidth(g.repos)
+		prW := 0
+		if flagTime {
+			prW = prColWidth(g.repos)
+		}
+		w := rowWidths{name: maxName, branch: maxBranch, status: statusW, pr: prW}
 		for _, r := range g.repos {
-			name := bold.Sprintf("    %-*s", maxName, r.Name)
-			branch := cyan.Sprintf("%-*s", maxBranch, r.Branch)
-
-			var statusStr string
-			if r.Error != "" {
-				statusStr = red.Sprint("! error")
-			} else if r.IsClean {
-				statusStr = green.Sprint("✓ clean")
-				cleanCount++
-			} else {
-				word := "change"
-				if r.Changes != 1 {
-					word = "changes"
-				}
-				statusStr = yellow.Sprintf("● %d %s", r.Changes, word)
-				dirtyCount++
-			}
-
-			syncStr := ""
-			if r.Ahead > 0 && r.Behind > 0 {
-				syncStr = dim.Sprintf("  ↑%d ↓%d", r.Ahead, r.Behind)
-			} else if r.Ahead > 0 {
-				syncStr = dim.Sprintf("  ↑%d", r.Ahead)
-			} else if r.Behind > 0 {
-				syncStr = red.Sprintf("  ↓%d", r.Behind)
-			}
-
-			timeStr := ""
-			if flagTime {
-				timeStr = "  " + timeCell(r.LastCommitUnix, time.Now())
-			}
-			fmt.Printf("%s  %s  %s%s  %s%s\n", name, branch, statusStr, syncStr, prCell(r.PR), timeStr)
+			fmt.Println(renderRow("", "    ", r, w, true, flagTime, &cleanCount, &dirtyCount))
 		}
 		if gi < len(groups)-1 {
 			fmt.Println()

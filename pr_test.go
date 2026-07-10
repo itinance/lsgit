@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fatih/color"
 )
@@ -91,6 +92,45 @@ func TestHumanizeAge(t *testing.T) {
 		if got := humanizeAge(c.then, now); got != c.want {
 			t.Errorf("humanizeAge(%v) = %q, want %q", c.then, got, c.want)
 		}
+	}
+}
+
+func TestStatusWidth_UsesVisibleRuneCountNotByteLength(t *testing.T) {
+	color.NoColor = true
+	repos := []RepoInfo{
+		{IsRepo: true, IsClean: true},              // plain "✓ clean" -> 7 runes, but ✓ is 3 bytes
+		{IsRepo: true, IsClean: false, Changes: 2}, // plain "● 2 changes" -> 11 runes, ● is 3 bytes
+		{IsRepo: false, IsClean: true},             // non-repo rows must be ignored
+	}
+	got := statusWidth(repos)
+	want := 11 // "● 2 changes" has 11 runes
+	if got != want {
+		t.Fatalf("statusWidth = %d, want %d (rune count of %q)", got, want, statusSyncPlain(repos[1]))
+	}
+
+	// Sanity: byte length of the multi-byte marker rows must differ from rune count,
+	// otherwise this test wouldn't actually exercise the rune-vs-byte distinction.
+	plain := statusSyncPlain(repos[1])
+	if len(plain) == utf8.RuneCountInString(plain) {
+		t.Fatalf("expected byte length to differ from rune count for %q", plain)
+	}
+}
+
+func TestPRColWidth_UsesVisibleRuneCountNotByteLength(t *testing.T) {
+	repos := []RepoInfo{
+		{IsRepo: true, PR: nil},                                              // "#—" - em dash is multi-byte
+		{IsRepo: true, PR: &PRInfo{Number: 142, State: "OPEN"}},              // "#142 OPEN" -> 9 runes
+		{IsRepo: true, PR: &PRInfo{Number: 9, State: "OPEN", IsDraft: true}}, // "#9 DRAFT" -> 8 runes
+	}
+	got := prColWidth(repos)
+	want := 9
+	if got != want {
+		t.Fatalf("prColWidth = %d, want %d", got, want)
+	}
+
+	plain := prCellPlain(repos[0].PR)
+	if len(plain) == utf8.RuneCountInString(plain) {
+		t.Fatalf("expected byte length to differ from rune count for %q", plain)
 	}
 }
 

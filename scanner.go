@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // RepoInfo holds the git metadata for one directory.
@@ -209,10 +211,16 @@ func gitCommonDir(path string) string {
 }
 
 // ghListPRs lists all PRs (any state) for the GitHub repo at path via the gh CLI.
-func ghListPRs(path string) ([]ghPR, error) {
-	cmd := exec.Command("gh", "pr", "list", "--state", "all",
+// ctx bounds the call with a timeout so a stalled gh invocation cannot hang the tool.
+// Note: --limit 300 means repos with more than 300 PRs may miss older ones.
+func ghListPRs(ctx context.Context, path string) ([]ghPR, error) {
+	cmd := exec.CommandContext(ctx, "gh", "pr", "list", "--state", "all",
 		"--json", "number,state,headRefName,isDraft,url", "--limit", "300")
 	cmd.Dir = path
+	// Bound how long we wait for the process's I/O to close after a kill: if gh (or
+	// a wrapper process) leaves an orphaned child holding the output pipe open, don't
+	// let that hang the fetch beyond the context timeout.
+	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
