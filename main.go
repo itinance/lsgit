@@ -8,13 +8,15 @@ import (
 )
 
 var (
-	flagAll      bool
-	flagDepth    int
-	flagNoColor  bool
-	flagFetch    bool
-	flagURL      bool
-	flagGroup    bool
-	flagHidden   bool
+	flagAll     bool
+	flagDepth   int
+	flagNoColor bool
+	flagFetch   bool
+	flagURL     bool
+	flagGroup   bool
+	flagHidden  bool
+	flagPR      bool
+	flagTime    bool
 )
 
 var rootCmd = &cobra.Command{
@@ -35,6 +37,8 @@ func init() {
 	rootCmd.Flags().BoolVarP(&flagURL, "url", "u", false, "show remote origin URL for each repository")
 	rootCmd.Flags().BoolVarP(&flagGroup, "group", "g", false, "group repositories by remote origin URL (implies --url)")
 	rootCmd.Flags().BoolVarP(&flagHidden, "hidden", "H", false, "include hidden directories (e.g. .worktrees)")
+	rootCmd.Flags().BoolVarP(&flagPR, "pr", "p", false, "group worktrees by repository and show GitHub PR state (requires gh CLI)")
+	rootCmd.Flags().BoolVarP(&flagTime, "time", "t", false, "show each repository's last-commit date and relative age")
 }
 
 func run(cmd *cobra.Command, args []string) error {
@@ -54,6 +58,10 @@ func run(cmd *cobra.Command, args []string) error {
 
 	if flagGroup {
 		flagURL = true // grouping requires URL data
+	}
+
+	if flagPR {
+		flagURL = true // PR mode needs remote URL for group labels
 	}
 
 	results := scan(abs, 0)

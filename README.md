@@ -42,6 +42,8 @@
 - Recursive scanning with configurable depth
 - Colorized output (auto-disabled when piped)
 - Optional `git fetch` before status check (`-f`)
+- Groups worktrees by repository and shows GitHub PR number + state (`-p`, via the `gh` CLI)
+- Shows each repository's last-commit date and relative age (`-t`)
 - Zero runtime dependencies — single static binary
 
 ---
@@ -131,6 +133,12 @@ lsgit -u ~/workspace
 
 # Disable color (useful for scripts and logging)
 lsgit --no-color ~/workspace | tee repos.txt
+
+# Group worktrees by repository and show GitHub PR state
+lsgit -p ~/workspace
+
+# Show each repository's last-commit date and relative age
+lsgit -t ~/workspace
 ```
 
 ---
@@ -143,6 +151,8 @@ lsgit --no-color ~/workspace | tee repos.txt
 | `--depth` | `-d` | `1` | Max depth for recursive scanning. `0` means unlimited. |
 | `--fetch` | `-f` | `false` | Run `git fetch` before checking status. Makes results accurate against remote but is slower. |
 | `--url` | `-u` | `false` | Show the remote origin URL below each repository name. |
+| `--pr` | `-p` | `false` | Group worktrees by repository and annotate each branch with its GitHub PR number and state. Requires the `gh` CLI; degrades to no PR info when unavailable. |
+| `--time` | `-t` | `false` | Show each repository's last-commit date and relative age as a trailing dim column. |
 | `--no-color` | | `false` | Disable ANSI color output. Automatically active when stdout is not a terminal. |
 | `--version` | `-v` | | Print version and exit. |
 | `--help` | `-h` | | Show help. |
@@ -197,6 +207,44 @@ workspace/               ← target
 | `↑N ↓M` | Diverged from remote |
 
 > Ahead/behind is only shown when a remote tracking branch is configured. Repos with no remote or no tracking branch show nothing here.
+
+### PR view (`-p`)
+
+With `--pr`, output is grouped by repository (identified by its git common-dir, so worktrees of the same repo land in one group) and each row gets an extra PR column:
+
+```text
+  git@github.com:itinance/lsgit.git
+
+    my-api               feature/dark-mode    ● 3 changes   #42 OPEN
+    my-api-hotfix        hotfix/login-bug     ✓ clean       #57 MERGED
+    my-api-old           spike/old-idea       ✓ clean       #—
+
+  3 repos  2 clean  1 dirty
+```
+
+| Value | Meaning |
+|-------|---------|
+| `#NN OPEN` | Open pull request NN for that branch |
+| `#NN DRAFT` | Open pull request NN, marked as draft |
+| `#NN MERGED` | Pull request NN has been merged |
+| `#NN CLOSED` | Pull request NN was closed without merging |
+| `#—` | No pull request found for that branch (or `gh` is unavailable/unauthenticated) |
+
+PR state is fetched via the `gh` CLI, once per repository group. If `gh` is not installed, lsgit prints a notice and every row falls back to `#—` rather than failing.
+
+### Time view (`-t`)
+
+With `--time`, every row (flat, grouped, or PR layout) gets an extra trailing dim column showing the last commit's absolute date and relative age:
+
+```text
+  my-api               main                  ✓ clean       2026-07-09 (1d ago)
+  frontend             feature/dark-mode     ● 3 changes   ↑2   2026-07-03 (1w ago)
+```
+
+| Value | Meaning |
+|-------|---------|
+| `YYYY-MM-DD (Nx ago)` | Date of the last commit and its relative age (`just now`, `5m ago`, `3h ago`, `1d ago`, `1w ago`, ...) |
+| `—` | Last-commit date could not be determined |
 
 ---
 
