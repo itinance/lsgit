@@ -510,3 +510,187 @@ And in the flags table/section, add a row:
 git add main.go README.md
 git commit -m "feat: wire --pr flag and document PR-grouped worktree view"
 ```
+
+---
+
+### Task 4: `--time` flag — show last-commit date and relative age
+
+**Goal:** Add a `-t / --time` flag that shows each repository's last-commit timestamp (absolute date + relative age like `2026-07-09 (1d ago)`) as an extra dim column in all three layouts (flat, grouped, PR).
+
+**Files:**
+- Modify: `scanner.go` (add `LastCommitUnix` field, populate in `gitInfo` when `flagTime`)
+- Modify: `display.go` (add `humanizeAge`, `timeCell`; append column in `repoRow`, `displayGrouped`, `displayPR`)
+- Modify: `main.go` (register `-t/--time` flag)
+- Test: `pr_test.go` (append tests for `humanizeAge` and `timeCell`)
+
+**Interfaces:**
+- Consumes: existing `RepoInfo`, `gitInfo`, color var `dim`, package var pattern from other flags.
+- Produces:
+  - `RepoInfo` gains `LastCommitUnix int64` (unix seconds of last commit; 0 = unknown).
+  - `func humanizeAge(then, now time.Time) string`
+  - `func timeCell(unix int64, now time.Time) string`
+  - New package var `flagTime bool` (declared in main.go).
+
+- [ ] **Step 1: Write failing tests**
+
+Append to `pr_test.go` (add `"time"` to its import block):
+
+```go
+func TestHumanizeAge(t *testing.T) {
+	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		then time.Time
+		want string
+	}{
+		{now.Add(-30 * time.Second), "just now"},
+		{now.Add(-5 * time.Minute), "5m ago"},
+		{now.Add(-3 * time.Hour), "3h ago"},
+		{now.Add(-25 * time.Hour), "1d ago"},
+		{now.Add(-10 * 24 * time.Hour), "1w ago"},
+	}
+	for _, c := range cases {
+		if got := humanizeAge(c.then, now); got != c.want {
+			t.Errorf("humanizeAge(%v) = %q, want %q", c.then, got, c.want)
+		}
+	}
+}
+
+func TestTimeCell(t *testing.T) {
+	color.NoColor = true
+	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+	if got := timeCell(0, now); got != "—" {
+		t.Errorf("timeCell(0) = %q, want %q", got, "—")
+	}
+	then := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
+	want := "2026-07-09 (1d ago)"
+	if got := timeCell(then.Unix(), now); got != want {
+		t.Errorf("timeCell(then) = %q, want %q", got, want)
+	}
+}
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `go test ./... -run 'TestHumanizeAge|TestTimeCell' -v`
+Expected: FAIL — `undefined: humanizeAge`, `undefined: timeCell`.
+
+- [ ] **Step 3: Implement `humanizeAge` and `timeCell`**
+
+Add to `display.go` (add `"time"` to its import block):
+
+```go
+// humanizeAge renders the gap between then and now as a short relative string.
+func humanizeAge(then, now time.Time) string {
+	d := now.Sub(then)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	case d < 7*24*time.Hour:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	default:
+		return fmt.Sprintf("%dw ago", int(d.Hours()/(24*7)))
+	}
+}
+
+// timeCell renders the last-commit column: absolute date + relative age, dimmed.
+func timeCell(unix int64, now time.Time) string {
+	if unix == 0 {
+		return dim.Sprint("—")
+	}
+	t := time.Unix(unix, 0)
+	return dim.Sprintf("%s (%s)", t.Format("2006-01-02"), humanizeAge(t, now))
+}
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `go test ./... -run 'TestHumanizeAge|TestTimeCell' -v`
+Expected: PASS.
+
+- [ ] **Step 5: Add `LastCommitUnix` field and populate it**
+
+In `scanner.go`, add to `RepoInfo` (near `CommonDir`):
+
+```go
+	LastCommitUnix int64 // unix seconds of last commit, 0 if unknown
+```
+
+Add `"strconv"` to `scanner.go` imports. In `gitInfo`, after the common-dir block, add:
+
+```go
+	if flagTime {
+		out, err = exec.Command("git", "-C", path, "log", "-1", "--format=%ct").Output()
+		if err == nil {
+			if ts, e := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); e == nil {
+				info.LastCommitUnix = ts
+			}
+		}
+	}
+```
+
+- [ ] **Step 6: Register the flag**
+
+In `main.go`, add `flagTime bool` to the `var (...)` block, and in `init()`:
+
+```go
+	rootCmd.Flags().BoolVarP(&flagTime, "time", "t", false, "show each repository's last-commit date and relative age")
+```
+
+- [ ] **Step 7: Append the time column in all three layouts**
+
+The column is computed once per process from the current time. In `display.go`:
+
+In `repoRow` (flat), replace the final `fmt.Printf("  %s  %s  %s%s\n", ...)` with:
+
+```go
+	timeStr := ""
+	if flagTime {
+		timeStr = "  " + timeCell(r.LastCommitUnix, time.Now())
+	}
+	fmt.Printf("  %s  %s  %s%s%s\n", name, branch, statusStr, syncStr, timeStr)
+```
+
+In `displayGrouped`, replace its `fmt.Printf("%s  %s  %s%s\n", ...)` with:
+
+```go
+			timeStr := ""
+			if flagTime {
+				timeStr = "  " + timeCell(r.LastCommitUnix, time.Now())
+			}
+			fmt.Printf("%s  %s  %s%s%s\n", name, branch, statusStr, syncStr, timeStr)
+```
+
+In `displayPR`, replace its `fmt.Printf("%s  %s  %s%s  %s\n", ..., prCell(r.PR))` with:
+
+```go
+			timeStr := ""
+			if flagTime {
+				timeStr = "  " + timeCell(r.LastCommitUnix, time.Now())
+			}
+			fmt.Printf("%s  %s  %s%s  %s%s\n", name, branch, statusStr, syncStr, prCell(r.PR), timeStr)
+```
+
+- [ ] **Step 8: Build, vet, test**
+
+Run: `go build ./... && go vet ./... && go test ./...`
+Expected: build clean, `ok github.com/itinance/lsgit`.
+
+- [ ] **Step 9: Manual end-to-end check**
+
+Run: `go run . -t .` and `go run . -t --no-color . | cat`
+Expected: each repo row ends with a dim `YYYY-MM-DD (Nx ago)` column; no crash. Also try `go run . --pr -t .` to confirm it composes with the PR layout.
+
+- [ ] **Step 10: Update README**
+
+Add a Features bullet and a flags-table row for `-t/--time`, matching the style used for `--pr`. Add a short note in the output reference that the trailing dim column is the last-commit date and relative age.
+
+- [ ] **Step 11: Commit**
+
+```bash
+git add scanner.go display.go main.go pr_test.go README.md
+git commit -m "feat: add --time flag showing last-commit date and relative age"
+```
