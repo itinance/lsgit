@@ -212,7 +212,7 @@ workspace/               ← target
 
 With `--pr`, output is grouped by repository (identified by its git common-dir, so worktrees of the same repo land in one group) and each row gets an extra PR column:
 
-```
+```text
   git@github.com:itinance/lsgit.git
 
     my-api               feature/dark-mode    ● 3 changes   #42 OPEN
@@ -236,7 +236,7 @@ PR state is fetched via the `gh` CLI, once per repository group. If `gh` is not 
 
 With `--time`, every row (flat, grouped, or PR layout) gets an extra trailing dim column showing the last commit's absolute date and relative age:
 
-```
+```text
   my-api               main                  ✓ clean       2026-07-09 (1d ago)
   frontend             feature/dark-mode     ● 3 changes   ↑2   2026-07-03 (1w ago)
 ```
