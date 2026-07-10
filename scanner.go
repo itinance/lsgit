@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,7 +21,39 @@ type RepoInfo struct {
 	Ahead     int // commits ahead of upstream
 	Behind    int // commits behind upstream
 	RemoteURL string
+	CommonDir string // absolute git common-dir (worktree grouping key)
+	PR        *PRInfo
 	Error     string
+}
+
+// PRInfo holds the GitHub pull-request state for a branch.
+type PRInfo struct {
+	Number  int
+	State   string // OPEN, MERGED, CLOSED
+	IsDraft bool
+	URL     string
+}
+
+// ghPR mirrors the JSON returned by `gh pr list --json ...`.
+type ghPR struct {
+	Number      int    `json:"number"`
+	State       string `json:"state"`
+	HeadRefName string `json:"headRefName"`
+	IsDraft     bool   `json:"isDraft"`
+	URL         string `json:"url"`
+}
+
+// buildPRMap indexes PRs by head branch. When a branch has several PRs it
+// prefers an OPEN one; otherwise the first one returned wins.
+func buildPRMap(prs []ghPR) map[string]PRInfo {
+	m := map[string]PRInfo{}
+	for _, p := range prs {
+		cur, ok := m[p.HeadRefName]
+		if !ok || (p.State == "OPEN" && cur.State != "OPEN") {
+			m[p.HeadRefName] = PRInfo{Number: p.Number, State: p.State, IsDraft: p.IsDraft, URL: p.URL}
+		}
+	}
+	return m
 }
 
 // scan returns RepoInfo entries for all git repos found under root.
@@ -163,6 +196,32 @@ func gitFetch(path string) error {
 	return cmd.Run()
 }
 
+// gitCommonDir returns the absolute git common-dir for a checkout, which is
+// shared by a repository's main worktree and all its linked worktrees.
+func gitCommonDir(path string) string {
+	out, err := exec.Command("git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// ghListPRs lists all PRs (any state) for the GitHub repo at path via the gh CLI.
+func ghListPRs(path string) ([]ghPR, error) {
+	cmd := exec.Command("gh", "pr", "list", "--state", "all",
+		"--json", "number,state,headRefName,isDraft,url", "--limit", "300")
+	cmd.Dir = path
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var prs []ghPR
+	if err := json.Unmarshal(out, &prs); err != nil {
+		return nil, err
+	}
+	return prs, nil
+}
+
 func gitInfo(path string) RepoInfo {
 	info := RepoInfo{Path: path, IsRepo: true}
 
@@ -206,12 +265,15 @@ func gitInfo(path string) RepoInfo {
 		}
 	}
 
-	// Remote URL (only when requested, to avoid the extra subprocess otherwise)
-	if flagURL {
+	// Remote URL / common-dir (only when requested, to avoid extra subprocesses).
+	if flagURL || flagPR {
 		out, err = exec.Command("git", "-C", path, "remote", "get-url", "origin").Output()
 		if err == nil {
 			info.RemoteURL = strings.TrimSpace(string(out))
 		}
+	}
+	if flagPR {
+		info.CommonDir = gitCommonDir(path)
 	}
 
 	return info
